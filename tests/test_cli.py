@@ -113,23 +113,26 @@ def test_deadline(srv, monkeypatch, capsys):
     assert "too long" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("tail", [
-    '{"jsonrpc":"2.0","id":7,"result":{"x":1}}',          # wrong id
-    '{"jsonrpc":"2.0","id":2,"result":{"x":NaN}}',        # NaN
-    '{"jsonrpc":"2.0","id":2,"result":{"x":1e999}}',      # overflow
-    '',                                                   # empty
-    '{"jsonrpc":"1.0","id":2,"result":{"x":1}}',          # wrong version
-    '[{"jsonrpc":"2.0","id":2,"result":{}},{"jsonrpc":"2.0","id":2,"result":{}}]',  # duplicate id
-    '{"jsonrpc":"2.0","id":2,"result":{},"error":{}}',  # both, empty error object
-    '{"jsonrpc":"2.0","id":2,"id":2,"result":{}}',        # duplicate member
-    '{"jsonrpc":"2.0","id":2,"result":{"x":"\\ud800"}}',    # lone surrogate
-    '{"jsonrpc":"2.0","id":2,"result":{"x":',             # malformed JSON
-    "[" * 100000,                                         # deep nesting
-    'data: {"jsonrpc":"2.0","id":2,"result":{"x":1}}',    # event not terminated
+C = '"content":[{"type":"text","text":"ok"}]'
+NO_SINGLE = "no single reply"
+@pytest.mark.parametrize("tail,err", [
+    ('{"jsonrpc":"2.0","id":7,"result":{%s}}' % C, NO_SINGLE),                    # wrong id
+    ('{"jsonrpc":"2.0","id":2,"result":{%s,"x":NaN}}' % C, "unreadable"),         # NaN
+    ('{"jsonrpc":"2.0","id":2,"result":{%s,"x":1e999}}' % C, "unreadable"),       # overflow
+    ('', NO_SINGLE),                                                              # empty
+    ('{"jsonrpc":"1.0","id":2,"result":{%s}}' % C, "not JSON-RPC 2.0"),           # wrong version
+    ('[{"jsonrpc":"2.0","id":2,"result":{%s}},{"jsonrpc":"2.0","id":2,"result":{%s}}]' % (C, C), NO_SINGLE),  # duplicate id
+    ('{"jsonrpc":"2.0","id":2,"result":{%s},"error":{}}' % C, "exactly one"),     # both, empty error object
+    ('{"jsonrpc":"2.0","id":2,"id":2,"result":{%s}}' % C, "unreadable"),          # duplicate member
+    ('{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"\\ud800"}]}}', "unreadable"),  # lone surrogate
+    ('{"jsonrpc":"2.0","id":2,"result":{%s' % C, "unreadable"),                   # malformed JSON
+    ("[" * 100000, "unreadable"),                                                 # deep nesting
+    ('data: {"jsonrpc":"2.0","id":2,"result":{%s}}' % C, "incomplete event"),     # event not terminated
 ])
-def test_strict_replies(srv, capsys, tail):
+def test_strict_replies(srv, capsys, tail, err):
     srv(lambda h, n, b: good(h, n, b, tail))
     assert cli.main(ARGS()) == 1
+    assert err in capsys.readouterr().err
 
 
 def test_protocol_mismatch(srv, capsys):
@@ -163,7 +166,7 @@ def test_notification_reply_checked(srv, code, body):
     def script(h, n, b):
         if n == 1: send(h, 200, INIT)
         elif n == 2: send(h, code, body)
-        else: send(h, 200, '{"jsonrpc":"2.0","id":2,"result":{"content":"late"}}')
+        else: send(h, 200, '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"late"}]}}')
     s = srv(script)
     assert cli.main(ARGS()) == 1
     assert len(s.seen) == 2  # the third request was never made
@@ -304,6 +307,7 @@ def _dev(monkeypatch, capsys, **over):
 
 
 def test_device_env_contaminated_machine(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(platform, "machine", lambda: 'AMD64 sec"re\\t')
     monkeypatch.setattr(platform, "system", lambda: "Linux host-name")
     monkeypatch.setattr(platform, "release", lambda: "workstation-alice-123")
@@ -313,6 +317,7 @@ def test_device_env_contaminated_machine(monkeypatch, capsys):
 
 @pytest.mark.parametrize("rel,want", [("5.15.0-168-generic", "5.15.0"), ("23.1", "23.1"), ("alice-5.1", None), ("", None)])
 def test_device_release_numeric_only(monkeypatch, capsys, rel, want):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(platform, "release", lambda: rel)
     assert _dev(monkeypatch, capsys)["os_release"] == want
 
@@ -334,6 +339,7 @@ def test_device_windows_never_calls_uname_or_shell(monkeypatch, capsys):
 
 @pytest.mark.parametrize("m", ["x86_64", "AMD64", "arm64", "aarch64"])
 def test_device_known_arch_kept(monkeypatch, capsys, m):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(platform, "machine", lambda: m)
     assert _dev(monkeypatch, capsys)["machine"] == m
 
