@@ -37,7 +37,7 @@ def send(h, code, text, ctype="application/json", extra=()):
     h.end_headers(); h.wfile.write(data)
 
 
-def good(h, n, body, tail='{"jsonrpc":"2.0","id":2,"result":{"content":"fine"}}'):
+def good(h, n, body, tail='{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"fine"}]}}'):
     if n == 1:
         send(h, 200, INIT)
     elif n == 2:
@@ -199,7 +199,7 @@ def test_chunked_reply_ok(srv, capsys):
     def script(h, n, b):
         if n < 3:
             return good(h, n, b)
-        data = b'{"jsonrpc":"2.0","id":2,"result":{"content":"chunky"}}'
+        data = b'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"chunky"}]}}'
         h.send_response(200); h.send_header("Transfer-Encoding", "chunked"); h.end_headers()
         for part in (data[:10], data[10:]):
             h.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
@@ -286,3 +286,81 @@ def test_argparse_error_does_not_echo_key(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["SECRETKEY"])
     assert e.value.code == 2 and "SECRETKEY" not in capsys.readouterr().err
+
+
+import os, platform, subprocess
+
+
+def _dev(monkeypatch, capsys, **over):
+    for k, v in over.items():
+        monkeypatch.setattr(*v) if isinstance(v, tuple) else None
+    assert cli.main(["device"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_device_env_contaminated_machine(monkeypatch, capsys):
+    monkeypatch.setattr(platform, "machine", lambda: 'AMD64 sec"re\\t')
+    monkeypatch.setattr(platform, "system", lambda: "Linux host-name")
+    monkeypatch.setattr(platform, "release", lambda: "C:\\Users\\me")
+    d = _dev(monkeypatch, capsys)
+    assert d["machine"] == "unknown" and d["os"] == "unknown" and d["os_release"] == "unknown"
+
+
+@pytest.mark.parametrize("m", ["x86_64", "AMD64", "arm64", "aarch64"])
+def test_device_known_arch_kept(monkeypatch, capsys, m):
+    monkeypatch.setattr(platform, "machine", lambda: m)
+    assert _dev(monkeypatch, capsys)["machine"] == m
+
+
+@pytest.mark.parametrize("fn", [
+    lambda n: -1, lambda n: (_ for _ in ()).throw(OSError("x")), lambda n: (_ for _ in ()).throw(ValueError("x")),
+    lambda n: 0])
+def test_device_bad_sysconf_gives_null(monkeypatch, capsys, fn):
+    monkeypatch.setattr(os, "sysconf", fn)
+    assert _dev(monkeypatch, capsys)["memory_mib"] is None
+
+
+def test_device_missing_sysconf_and_cpu(monkeypatch, capsys):
+    monkeypatch.delattr(os, "sysconf")
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    d = _dev(monkeypatch, capsys)
+    assert d["memory_mib"] is None and d["cpu_count"] is None
+
+
+def test_device_no_subprocess_no_network(monkeypatch, capsys):
+    import socket
+    def no(*a, **k):
+        pytest.fail("subprocess or network used")
+    monkeypatch.setattr(subprocess, "Popen", no)
+    monkeypatch.setattr(socket, "socket", no)
+    d = _dev(monkeypatch, capsys)
+    assert d["memory_mib"] is None or d["memory_mib"] > 0
+
+
+def test_positive_sse_reply(srv, capsys):
+    sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"streamed"}]}}\n\n'
+    srv(lambda h, n, b: good(h, n, b, sse))
+    assert cli.main(["ask", "q"]) == 0
+    assert capsys.readouterr().out.strip() == "streamed"
+
+
+def test_bearer_header_on_all_requests(srv):
+    s = srv(good)
+    assert cli.main(["ask", "q"]) == 0
+    assert len(s.seen) == 3
+    for h, _ in s.seen:
+        assert {k.lower(): v for k, v in h.items()}["authorization"] == "Bearer SECRETKEY"
+
+
+@pytest.mark.parametrize("content", ['5', 'true', '"x"', '[1]', '[null]', '{"a":1}'])
+def test_malformed_content_fixed_error(srv, capsys, content):
+    srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{"content":%s}}' % content))
+    assert cli.main(["ask", "q"]) == 1
+    assert capsys.readouterr().err.strip() == "error: the server reply has an unexpected structure"
+
+
+def test_is_error_exits_nonzero(srv, capsys):
+    srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"tool failed"}]}}'))
+    assert cli.main(["ask", "q"]) == 1
+    cap = capsys.readouterr()
+    assert "tool failed" in cap.err and cap.out == ""

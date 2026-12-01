@@ -160,24 +160,48 @@ def call(key, method, params):
     return json.dumps(parse(text, 2, key), indent=2, ensure_ascii=False)
 
 
+ARCHES = {"x86_64", "amd64", "arm64", "aarch64", "i686", "i386", "x86", "armv6l", "armv7l", "armv8l",
+          "ppc64le", "ppc64", "s390x", "riscv64", "mips64", "loongarch64"}
+SYSTEMS = {"Linux", "Darwin", "Windows", "FreeBSD", "OpenBSD", "NetBSD"}
+SAFE = re.compile(r"[0-9A-Za-z._+-]{1,40}")
+
+
+def _safe(v, ok=None):
+    """Only a known or plainly shaped value; anything else (free text, environment data) is 'unknown'."""
+    try:
+        v = str(v)
+    except Exception:
+        return "unknown"
+    if ok is not None:
+        return v if v in ok or v.lower() in ok else "unknown"
+    return v if SAFE.fullmatch(v) else "unknown"
+
+
 def device_info():
     """What this device has. Local only: no network, no serials, no host name, no user data."""
     mem = None
     try:
-        if hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names and "SC_PHYS_PAGES" in os.sysconf_names:
-            mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024)
-    except (OSError, ValueError):
+        pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
+        if isinstance(pages, int) and isinstance(size, int) and pages > 0 and size > 0:
+            mem = pages * size // (1024 * 1024)
+    except (AttributeError, OSError, ValueError):
         mem = None
-    return {"os": platform.system() or "unknown", "os_release": platform.release() or "unknown",
-            "machine": platform.machine() or "unknown", "cpu_count": os.cpu_count(),
-            "memory_mib": mem, "python": platform.python_version()}
+    cpus = os.cpu_count()
+    return {"os": _safe(platform.system(), SYSTEMS), "os_release": _safe(platform.release()),
+            "machine": _safe(platform.machine(), ARCHES),
+            "cpu_count": cpus if isinstance(cpus, int) and cpus > 0 else None,
+            "memory_mib": mem if mem else None, "python": _safe(platform.python_version())}
 
 
 def reply_text(reply):
-    """The text parts of a tools/call reply; the whole result as JSON when there are none."""
+    """(text, is_error) from a tools/call reply. Raises McpError on an odd structure."""
     res = reply["result"]
-    parts = [c["text"] for c in res.get("content") or [] if isinstance(c, dict) and isinstance(c.get("text"), str)]
-    return "\n".join(parts) if parts else json.dumps(res, indent=2, ensure_ascii=False)
+    err = res.get("isError", False)
+    content = res.get("content", [])
+    if not isinstance(err, bool) or not isinstance(content, list) or not all(isinstance(c, dict) for c in content):
+        raise McpError("the server reply has an unexpected structure")
+    parts = [c["text"] for c in content if isinstance(c.get("text"), str)]
+    return ("\n".join(parts) if parts else json.dumps(res, indent=2, ensure_ascii=False)), err
 
 
 class _Parser(argparse.ArgumentParser):
@@ -212,7 +236,9 @@ def main(argv=None):
         if args.cmd == "tools":
             out(call(k, "tools/list", {}))
         else:
-            out(reply_text(json.loads(call(k, "tools/call", {"name": "ask", "arguments": {"question": args.question}}))))
+            text, is_err = reply_text(json.loads(call(k, "tools/call", {"name": "ask", "arguments": {"question": args.question}})))
+            out(text, is_err)
+            return 1 if is_err else 0
     except McpError as e:
         out("error: " + str(e), True); return 1
     except ValueError:

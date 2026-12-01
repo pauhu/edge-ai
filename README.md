@@ -1,5 +1,27 @@
 # Pauhu Edge AI
 
+A command line client (`pauhu-edge`) that lists the Pauhu demo backend's tools, checks your device offline and asks the backend a question.
+
+## Install and use
+
+Needs Python 3.9+ and nothing else (standard library only). This installs a small command line client, `pauhu-edge`. The on-device reading, speech and vision modules described further down are proposed and not built.
+
+```sh
+pip install .
+read -rs PAUHU_DEV_KEY && export PAUHU_DEV_KEY   # paste your Pauhu developer key, never commit it
+pauhu-edge device                    # offline: OS, CPU count, memory, Python version
+pauhu-edge tools                     # lists the backend tools
+pauhu-edge ask "How can a device transcribe spoken Finnish?"
+```
+
+- `device` runs locally, makes no network request and prints no host name, serial number or user data.
+- A reply marked as a tool error, or one with an unexpected structure, ends with exit code 1.
+- `tools` and `ask` call the Pauhu demo backend (MCP JSON-RPC: initialize, initialized, then one request) and need `PAUHU_DEV_KEY`; without it they exit with code 2. `ask` sends only your question and prints the reply text.
+- The client does not follow redirects, stops on a reply over 8 MiB or a request over 120 s, and treats a reply as an error unless it is JSON-RPC 2.0 with one result or error for the request id. It refuses a key with characters that are not allowed in an HTTP header, replaces your key with `[key]` in the reply text it prints, and prints fixed messages for its own errors. These checks are covered by the tests in `tests/`; they are not an audit or a guarantee.
+- Run the tests with `python3 -m pytest -q`.
+
+## About Pauhu Edge AI
+
 Pauhu senses (reading, hearing, speaking, seeing) on your own device; the model pack is served by the Pauhu demo backend.
 
 **Reading this repository is free. Using the Pauhu demo backend needs a free Pauhu developer key.** Get a free Pauhu developer key by signing in with GitHub at https://api.pauhu.ai/v1/dev/github/start (terms: https://pauhu.dev/developer-terms/) (valid 90 days, 50 requests a day reset 00:00 UTC, at most 5 a minute). Requests go to the Pauhu demo backend; without a key it returns no result.
@@ -57,23 +79,6 @@ Arguments are illustrative; run quickstart to see each tool's schema.
 - Backend speech processing is not local processing.
 - On-device modules are proposed.
 - No dedicated vision tool is currently listed.
-
-## Install and use
-
-Needs Python 3.9+ and nothing else (standard library only). This installs a small command line client, `pauhu-edge`; it is not the on-device reading, speech or vision modules, which remain proposed.
-
-```sh
-pip install .
-read -rs PAUHU_DEV_KEY && export PAUHU_DEV_KEY   # paste your Pauhu developer key, never commit it
-pauhu-edge device                    # offline: OS, CPU count, memory, Python version
-pauhu-edge tools                     # lists the backend tools
-pauhu-edge ask "How can a device transcribe spoken Finnish?"
-```
-
-- `device` runs locally, makes no network request and prints no host name, serial number or user data.
-- `tools` and `ask` call the Pauhu demo backend (MCP JSON-RPC: initialize, initialized, then one request) and need `PAUHU_DEV_KEY`; without it they exit with code 2. `ask` sends only your question and prints the reply text.
-- The client does not follow redirects, stops on a reply over 8 MiB or a request over 120 s, and treats a reply as an error unless it is JSON-RPC 2.0 with one result or error for the request id. It refuses a key with characters that are not allowed in an HTTP header, replaces your key with `[key]` in the reply text it prints, and prints fixed messages for its own errors. These checks are covered by the tests in `tests/`; they are not an audit or a guarantee.
-- Run the tests with `python3 -m pytest -q`.
 
 ## The Pauhu Menu
 
