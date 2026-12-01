@@ -29,7 +29,6 @@ For developers building AI applications on devices with limited computing resour
 - `ask`: Questions and answers.
 - `transcribe`: Speech transcription.
 - `speak`: Speech generation.
-- `pauhu_code`: Device programming questions.
 
 ## Example
 
