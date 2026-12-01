@@ -58,6 +58,23 @@ Arguments are illustrative; run quickstart to see each tool's schema.
 - On-device modules are proposed.
 - No dedicated vision tool is currently listed.
 
+## Install and use
+
+Needs Python 3.9+ and nothing else (standard library only). This installs a small command line client, `pauhu-edge`; it is not the on-device reading, speech or vision modules, which remain proposed.
+
+```sh
+pip install .
+read -rs PAUHU_DEV_KEY && export PAUHU_DEV_KEY   # paste your Pauhu developer key, never commit it
+pauhu-edge device                    # offline: OS, CPU count, memory, Python version
+pauhu-edge tools                     # lists the backend tools
+pauhu-edge ask "How can a device transcribe spoken Finnish?"
+```
+
+- `device` runs locally, makes no network request and prints no host name, serial number or user data.
+- `tools` and `ask` call the Pauhu demo backend (MCP JSON-RPC: initialize, initialized, then one request) and need `PAUHU_DEV_KEY`; without it they exit with code 2. `ask` sends only your question and prints the reply text.
+- The client does not follow redirects, stops on a reply over 8 MiB or a request over 120 s, and treats a reply as an error unless it is JSON-RPC 2.0 with one result or error for the request id. It refuses a key with characters that are not allowed in an HTTP header, replaces your key with `[key]` in the reply text it prints, and prints fixed messages for its own errors. These checks are covered by the tests in `tests/`; they are not an audit or a guarantee.
+- Run the tests with `python3 -m pytest -q`.
+
 ## The Pauhu Menu
 
 This repository is one item on [the Pauhu Menu](https://github.com/pauhu), which lists every Pauhu repository and the developer key terms in one place.
