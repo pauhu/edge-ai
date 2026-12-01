@@ -151,14 +151,15 @@ def test_escaped_key_redacted(srv, monkeypatch, capsys):
     assert 'sec"ret' not in o and 'sec\\"ret' not in o and "[key]" in o
 
 
-def test_invalid_utf8(srv):
+def test_invalid_utf8(srv, capsys):
     def script(h, n, b):
         if n < 3:
             return good(h, n, b)
-        data = b'{"jsonrpc":"2.0","id":2,"result":{"x":"\xff"}}'
+        data = b'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"a\xffb"}]}}'
         h.send_response(200); h.send_header("Content-Length", str(len(data))); h.end_headers(); h.wfile.write(data)
     srv(script)
     assert cli.main(ARGS()) == 1
+    assert "is not UTF-8" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("code,body", [(200, ""), (202, "{}"), (500, "")])
