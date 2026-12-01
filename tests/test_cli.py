@@ -76,7 +76,7 @@ def test_key_redacted_from_error_and_reply(srv, capsys):
 
 
 def test_key_redacted_from_good_reply(srv, capsys):
-    srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{"echo":"SECRETKEY"}}'))
+    srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"echo SECRETKEY"}]}}'))
     assert cli.main(ARGS()) == 0
     assert "SECRETKEY" not in capsys.readouterr().out
 
@@ -141,7 +141,7 @@ def test_protocol_mismatch(srv, capsys):
 def test_escaped_key_redacted(srv, monkeypatch, capsys):
     key = 'sec"ret\\k'
     monkeypatch.setenv("PAUHU_DEV_KEY", key)
-    srv(lambda h, n, b: good(h, n, b, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"echo": key, key: 1}})))
+    srv(lambda h, n, b: good(h, n, b, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "echo " + key}], key: 1}})))
     monkeypatch.setenv("PAUHU_DEV_KEY", key)
     assert cli.main(ARGS()) == 0
     o = capsys.readouterr().out
@@ -169,14 +169,18 @@ def test_notification_reply_checked(srv, code, body):
     assert len(s.seen) == 2  # the third request was never made
 
 
+VALID = b'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"x"}]}}'
+
+
 def test_truncated_body(srv, capsys):
     def script(h, n, b):
         if n < 3:
             return good(h, n, b)
         h.send_response(200); h.send_header("Content-Length", "500"); h.end_headers()
-        h.wfile.write(b'{"jsonrpc":"2.0","id":2,"result":{"content":"x"}}'); h.wfile.flush(); h.close_connection = True
+        h.wfile.write(VALID); h.wfile.flush(); h.close_connection = True
     srv(script)
     assert cli.main(ARGS()) == 1
+    assert "broke off" in capsys.readouterr().err
 
 
 def test_slow_streaming_body_hits_deadline(srv, monkeypatch, capsys):
@@ -209,15 +213,16 @@ def test_chunked_reply_ok(srv, capsys):
     assert "chunky" in capsys.readouterr().out
 
 
-def test_chunked_missing_final_chunk(srv):
+def test_chunked_missing_final_chunk(srv, capsys):
     def script(h, n, b):
         if n < 3:
             return good(h, n, b)
-        data = b'{"jsonrpc":"2.0","id":2,"result":{"content":"x"}}'
+        data = VALID
         h.send_response(200); h.send_header("Transfer-Encoding", "chunked"); h.end_headers()
         h.wfile.write(b"%x\r\n%s\r\n" % (len(data), data)); h.wfile.flush(); h.close_connection = True
     srv(script)
     assert cli.main(ARGS()) == 1
+    assert "broke off" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("cmd", ["ask", "tools"])
@@ -288,7 +293,7 @@ def test_argparse_error_does_not_echo_key(monkeypatch, capsys):
     assert e.value.code == 2 and "SECRETKEY" not in capsys.readouterr().err
 
 
-import os, platform, subprocess
+import os, platform, subprocess, sys
 
 
 def _dev(monkeypatch, capsys, **over):
@@ -301,9 +306,30 @@ def _dev(monkeypatch, capsys, **over):
 def test_device_env_contaminated_machine(monkeypatch, capsys):
     monkeypatch.setattr(platform, "machine", lambda: 'AMD64 sec"re\\t')
     monkeypatch.setattr(platform, "system", lambda: "Linux host-name")
-    monkeypatch.setattr(platform, "release", lambda: "C:\\Users\\me")
+    monkeypatch.setattr(platform, "release", lambda: "workstation-alice-123")
     d = _dev(monkeypatch, capsys)
-    assert d["machine"] == "unknown" and d["os"] == "unknown" and d["os_release"] == "unknown"
+    assert d["machine"] == "unknown" and d["os"] == "unknown" and d["os_release"] is None
+
+
+@pytest.mark.parametrize("rel,want", [("5.15.0-168-generic", "5.15.0"), ("23.1", "23.1"), ("alice-5.1", None), ("", None)])
+def test_device_release_numeric_only(monkeypatch, capsys, rel, want):
+    monkeypatch.setattr(platform, "release", lambda: rel)
+    assert _dev(monkeypatch, capsys)["os_release"] == want
+
+
+def test_device_windows_never_calls_uname_or_shell(monkeypatch, capsys):
+    def no(*a, **k):
+        pytest.fail("uname, shell or platform call used on Windows")
+    for name in ("uname", "system", "release", "machine", "version", "win32_ver"):
+        monkeypatch.setattr(platform, name, no)
+    monkeypatch.setattr(subprocess, "Popen", no)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: type("W", (), {"major": 10, "minor": 0, "build": 19045})(), raising=False)
+    monkeypatch.setenv("PROCESSOR_ARCHITECTURE", "AMD64")
+    d = _dev(monkeypatch, capsys)
+    assert (d["os"], d["os_release"], d["machine"]) == ("Windows", "10.0.19045", "AMD64")
+    monkeypatch.setenv("PROCESSOR_ARCHITECTURE", 'AMD64 sec"re\\t')
+    assert _dev(monkeypatch, capsys)["machine"] == "unknown"
 
 
 @pytest.mark.parametrize("m", ["x86_64", "AMD64", "arm64", "aarch64"])
@@ -316,12 +342,18 @@ def test_device_known_arch_kept(monkeypatch, capsys, m):
     lambda n: -1, lambda n: (_ for _ in ()).throw(OSError("x")), lambda n: (_ for _ in ()).throw(ValueError("x")),
     lambda n: 0])
 def test_device_bad_sysconf_gives_null(monkeypatch, capsys, fn):
-    monkeypatch.setattr(os, "sysconf", fn)
+    monkeypatch.setattr(os, "sysconf", fn, raising=False)
+    assert _dev(monkeypatch, capsys)["memory_mib"] is None
+
+
+@pytest.mark.parametrize("bad", ["SC_PHYS_PAGES", "SC_PAGE_SIZE"])
+def test_device_single_negative_sysconf(monkeypatch, capsys, bad):
+    monkeypatch.setattr(os, "sysconf", lambda n: -1 if n == bad else 4096, raising=False)
     assert _dev(monkeypatch, capsys)["memory_mib"] is None
 
 
 def test_device_missing_sysconf_and_cpu(monkeypatch, capsys):
-    monkeypatch.delattr(os, "sysconf")
+    monkeypatch.delattr(os, "sysconf", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: None)
     d = _dev(monkeypatch, capsys)
     assert d["memory_mib"] is None and d["cpu_count"] is None
@@ -339,7 +371,11 @@ def test_device_no_subprocess_no_network(monkeypatch, capsys):
 
 def test_positive_sse_reply(srv, capsys):
     sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"streamed"}]}}\n\n'
-    srv(lambda h, n, b: good(h, n, b, sse))
+    def script(h, n, b):
+        if n < 3:
+            return good(h, n, b)
+        send(h, 200, sse, "text/event-stream")
+    srv(script)
     assert cli.main(["ask", "q"]) == 0
     assert capsys.readouterr().out.strip() == "streamed"
 
@@ -352,7 +388,7 @@ def test_bearer_header_on_all_requests(srv):
         assert {k.lower(): v for k, v in h.items()}["authorization"] == "Bearer SECRETKEY"
 
 
-@pytest.mark.parametrize("content", ['5', 'true', '"x"', '[1]', '[null]', '{"a":1}'])
+@pytest.mark.parametrize("content", ['[]', '[{}]', '[{"type":"text","text":5}]', '[{"type":"image","text":"x"}]', '5', 'true', '"x"', '[1]', '[null]', '{"a":1}'])
 def test_malformed_content_fixed_error(srv, capsys, content):
     srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{"content":%s}}' % content))
     assert cli.main(["ask", "q"]) == 1
@@ -364,3 +400,9 @@ def test_is_error_exits_nonzero(srv, capsys):
     assert cli.main(["ask", "q"]) == 1
     cap = capsys.readouterr()
     assert "tool failed" in cap.err and cap.out == ""
+
+
+def test_missing_content_key(srv, capsys):
+    srv(lambda h, n, b: good(h, n, b, '{"jsonrpc":"2.0","id":2,"result":{}}'))
+    assert cli.main(["ask", "q"]) == 1
+    assert capsys.readouterr().err.strip() == "error: the server reply has an unexpected structure"

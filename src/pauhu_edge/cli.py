@@ -163,22 +163,34 @@ def call(key, method, params):
 ARCHES = {"x86_64", "amd64", "arm64", "aarch64", "i686", "i386", "x86", "armv6l", "armv7l", "armv8l",
           "ppc64le", "ppc64", "s390x", "riscv64", "mips64", "loongarch64"}
 SYSTEMS = {"Linux", "Darwin", "Windows", "FreeBSD", "OpenBSD", "NetBSD"}
-SAFE = re.compile(r"[0-9A-Za-z._+-]{1,40}")
+VERSION = re.compile(r"(\d{1,5})\.(\d{1,5})(?:\.(\d{1,6}))?")
 
 
-def _safe(v, ok=None):
-    """Only a known or plainly shaped value; anything else (free text, environment data) is 'unknown'."""
-    try:
-        v = str(v)
-    except Exception:
-        return "unknown"
-    if ok is not None:
-        return v if v in ok or v.lower() in ok else "unknown"
-    return v if SAFE.fullmatch(v) else "unknown"
+def _known(v, ok):
+    return v if isinstance(v, str) and (v in ok or v.lower() in ok) else "unknown"
+
+
+def _numeric_version(v):
+    """major.minor[.patch] from the start of a release string, else None (never other text)."""
+    m = VERSION.match(v) if isinstance(v, str) else None
+    return ".".join(g for g in m.groups() if g) if m else None
+
+
+def _system_facts():
+    """(os, release, machine). On Windows nothing here may run uname or a shell ('ver')."""
+    if sys.platform == "win32":
+        try:
+            w = sys.getwindowsversion()
+            rel = "%d.%d.%d" % (w.major, w.minor, w.build)
+        except (AttributeError, TypeError, ValueError):
+            rel = None
+        return "Windows", rel, _known(os.environ.get("PROCESSOR_ARCHITECTURE"), ARCHES)
+    return (_known(platform.system(), SYSTEMS), _numeric_version(platform.release()),
+            _known(platform.machine(), ARCHES))
 
 
 def device_info():
-    """What this device has. Local only: no network, no serials, no host name, no user data."""
+    """What this device has. Local only: no network, no subprocess, no serials, no host name, no user data."""
     mem = None
     try:
         pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
@@ -187,21 +199,23 @@ def device_info():
     except (AttributeError, OSError, ValueError):
         mem = None
     cpus = os.cpu_count()
-    return {"os": _safe(platform.system(), SYSTEMS), "os_release": _safe(platform.release()),
-            "machine": _safe(platform.machine(), ARCHES),
+    system, release, machine = _system_facts()
+    v = sys.version_info
+    return {"os": system, "os_release": release, "machine": machine,
             "cpu_count": cpus if isinstance(cpus, int) and cpus > 0 else None,
-            "memory_mib": mem if mem else None, "python": _safe(platform.python_version())}
+            "memory_mib": mem if mem else None, "python": "%d.%d.%d" % (v.major, v.minor, v.micro)}
 
 
 def reply_text(reply):
     """(text, is_error) from a tools/call reply. Raises McpError on an odd structure."""
     res = reply["result"]
     err = res.get("isError", False)
-    content = res.get("content", [])
-    if not isinstance(err, bool) or not isinstance(content, list) or not all(isinstance(c, dict) for c in content):
+    content = res.get("content")
+    if (not isinstance(err, bool) or not isinstance(content, list) or not content
+            or not all(isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str)
+                       for c in content)):
         raise McpError("the server reply has an unexpected structure")
-    parts = [c["text"] for c in content if isinstance(c.get("text"), str)]
-    return ("\n".join(parts) if parts else json.dumps(res, indent=2, ensure_ascii=False)), err
+    return "\n".join(c["text"] for c in content), err
 
 
 class _Parser(argparse.ArgumentParser):
